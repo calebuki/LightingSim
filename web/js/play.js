@@ -68,11 +68,16 @@ function renderPads() {
   updateLive(S.status);
 }
 
+function leadDeck(e) {
+  const [a,b] = e.mixer.decks;
+  return e.preview ? null : b.scene && (!a.scene || e.mixer.mix >= .5) ? b : a.scene ? a : null;
+}
+
 function updateLive(m) {
   if (!m || !pads) return;
   const e = m.engine;
   $$('.pad', pads).forEach((p) => {
-    p.classList.toggle('on', p.dataset.id === e.current);
+    p.classList.toggle('on', p.dataset.id === (e.preview || leadDeck(e)?.scene || e.current));
     p.classList.toggle('queued', !!e.queued && p.dataset.id === e.queued.scene);
   });
   $('#fx-strobe', ctl)?.classList.toggle('on', !!e.strobe);
@@ -83,20 +88,23 @@ function updateLive(m) {
   }
   const n = $('#tv-visual', ctl);
   if (n) {
-    const label = heldOn() ? visualName({ visual: S.show.settings.tv.held }) : visualName(scene(e.preview || e.current));
+    const label = heldOn() ? visualName({ visual: S.show.settings.tv.held }) : visualName(scene(e.preview || leadDeck(e)?.scene || e.current));
     if (n.textContent !== label) n.textContent = label;
   }
 }
 
 function progress() {
   if (!S.status || !pads || root.hidden) return;
-  const cur = S.status.engine.current;
+  const e = S.status.engine;
+  const deck = leadDeck(e);
+  const cur = e.preview || deck?.scene || e.current;
+  const beat = deck ? deck.local + beatNow() - e.beat : e.scrub ?? beatNow();
   const sc = scene(cur);
   const el = pads.querySelector(`.pad[data-id="${cur}"] .pad-prog`);
   $$('.pad-prog', pads).forEach((p) => p !== el && (p.style.width = '0'));
   if (el && sc) {
     const len = sc.bars * 4;
-    el.style.width = `${(((beatNow() % len) + len) % len) / len * 100}%`;
+    el.style.width = `${(((beat % len) + len) % len) / len * 100}%`;
   }
 }
 

@@ -7,10 +7,10 @@ if [ ! -x .venv/bin/python ]; then
   echo "Setting up LightingSim for the first time..."
   $PY -m venv .venv || { echo "Python 3.10+ is required: https://www.python.org/downloads/"; read -r; exit 1; }
   .venv/bin/python -m pip install --upgrade pip >/dev/null
-  .venv/bin/python -m pip install aiohttp numpy pyserial pywebview || { read -r; exit 1; }
+  .venv/bin/python -m pip install aiohttp numpy pyserial pywebview python-osc || { read -r; exit 1; }
   .venv/bin/python -m pip install aalink mido python-rtmidi || echo "Note: Link/MIDI extras failed to install; manual tempo still works."
 fi
-.venv/bin/python -c "import webview" 2>/dev/null || .venv/bin/python -m pip install pywebview
+.venv/bin/python -c "import webview, pythonosc" 2>/dev/null || .venv/bin/python -m pip install pywebview python-osc
 nohup .venv/bin/python -m lightsim "$@" >/dev/null 2>&1 &
 disown
 osascript -e 'tell application "Terminal" to close front window' >/dev/null 2>&1 &

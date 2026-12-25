@@ -12,6 +12,7 @@
   <header id="bar">
     <nav id="nav">
       <button data-tab="play">Play</button>
+      <button data-tab="songs">Songs</button>
       <button data-tab="scenes">Scenes</button>
       <button data-tab="tv">TV</button>
       <button data-tab="rig">Rig</button>
@@ -43,9 +44,10 @@
   </header>
 
   <main id="main">
-    <section id="stage-wrap"><canvas id="stage-gl" aria-hidden="true"></canvas><canvas id="stage" tabindex="0" aria-label="Stage"></canvas></section>
+    <section id="stage-wrap"><div id="view-tools"><button id="flat" class="on">2D</button><button id="space">3D</button><button id="home-view" hidden>Reset view</button></div><canvas id="stage-gl" aria-hidden="true"></canvas><canvas id="stage" tabindex="0" aria-label="Stage"></canvas></section>
     <section id="tv-wrap"><canvas id="tv" aria-label="TV"></canvas></section>
     <section class="panel" id="tab-play"></section>
+    <section class="panel" id="tab-songs" hidden></section>
     <section class="panel" id="tab-scenes" hidden></section>
     <section class="panel" id="tab-tv" hidden></section>
     <section class="panel" id="tab-rig" hidden></section>

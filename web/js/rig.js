@@ -132,11 +132,17 @@ export function renderInspector() {
   inspector.replaceChildren(tabs, ...body.filter(Boolean));
 }
 
+function depthControl(f) {
+  return field('Depth from wall (m)', h('input',{type:'range',min:.1,max:5,step:.05,value:f.z??.35,
+    oninput:e=>{f.z=+e.target.value;update(f);}}));
+}
+
 function lightPage(f) {
   const set = (k, v, rerender) => { f[k] = v; update(f, rerender); };
   const line = ['line', 'string'].includes(f.shape);
   return [
     h('div.grid2',
+      depthControl(f),
       field('Name', h('input#fx-name', { type: 'text', value: f.name, oninput: (e) => { f.name = e.target.value; update(f); } })),
       field('Type', select(Object.entries(S.profiles).filter(([, v]) => v.shape !== 'screen').map(([k, v]) => [k, v.label]), f.kind, (v) => applyProfile(f, v), { id: 'fx-kind' })),
       field('Group', select([['floods', 'Floods'], ['strips', 'Strips'], ['strings', 'Strings'], ['bulbs', 'Bulbs']], f.group, (v) => set('group', v), { id: 'fx-group' })),
@@ -144,6 +150,7 @@ function lightPage(f) {
       f.color === 'mono' ? field('Tint', h('input#fx-tint', { type: 'color', value: f.tint, onchange: (e) => set('tint', e.target.value) })) : null,
       line || f.pixels > 1 ? field(f.shape === 'string' ? 'Bulbs' : 'Pixels', h('input#fx-pixels', { type: 'number', min: 1, max: 1024, value: f.pixels,
         onchange: (e) => set('pixels', Math.max(1, Math.min(1024, parseInt(e.target.value) || 1))) })) : null,
+      f.shape === 'flood' ? field('Tilt toward audience',h('input',{type:'range',min:-80,max:80,value:f.tilt??25,oninput:e=>set('tilt',+e.target.value)})) : null,
       f.shape === 'flood' ? field('Aim', h('input#fx-angle', { type: 'number', step: 5, value: f.angle, onchange: (e) => set('angle', parseFloat(e.target.value)) })) : null,
       field('Size', h('input#fx-size', { type: 'range', min: 0.5, max: 2.5, step: 0.1, value: f.size || 1, oninput: (e) => set('size', parseFloat(e.target.value)) }))),
     actions(f),
@@ -210,6 +217,7 @@ function screenControls(f) {
       h('div.row-c', select([['scene', 'Scene'], ...SOLIDS, ...VISUALS.map((v) => [v.id, v.name])], f.own?.id || 'scene',
         (v) => { f.own = v === 'scene' ? null : { id: v }; update(f, true); }, { id: 'fx-plays', 'aria-label': 'What this TV plays' }))),
     h('div.grid2',
+      depthControl(f),
       field('Name', h('input#fx-name', { type: 'text', value: f.name, oninput: (e) => { f.name = e.target.value; update(f); } })),
       field('Size', h('input#fx-size', { type: 'range', min: 0.4, max: 4, step: 0.05, value: f.size || 1, oninput: (e) => { f.size = parseFloat(e.target.value); update(f); } })),
       field('Delay ms', h('input#fx-delay', { type: 'number', min: 0, max: 500, step: 5, value: f.caps.latency_ms, title: 'The TV’s input lag. The picture is sent this much early.',

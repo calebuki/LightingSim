@@ -23,6 +23,7 @@ from .midi import MidiManager
 from .outputs import OutputManager, list_serial_ports
 from .presets import PALETTES
 from .show import Show
+from .songs import clean_song, key, Mixer
 from .updater import Updater
 
 log = logging.getLogger("lightsim")
@@ -69,6 +70,23 @@ class App:
         self.clock.use(st.get("clock_source", "internal"))
         self.outputs = OutputManager()
         self.engine = Engine(self.show, self.clock, self.outputs)
+        from pythonosc.dispatcher import Dispatcher
+        from pythonosc.osc_server import AsyncIOOSCUDPServer
+        dispatcher = Dispatcher()
+
+        def osc(address, *args):
+            if args:
+                with self.engine.lock:
+                    self.engine.mixer.receive(address, args[0], time.perf_counter())
+
+        dispatcher.set_default_handler(osc)
+        self.osc = None
+        try:
+            server = AsyncIOOSCUDPServer(("127.0.0.1", 4460), dispatcher, self.loop)
+            self.osc, _ = await server.create_serve_endpoint()
+            self.engine.mixer.listening = True
+        except OSError as exc:
+            logging.warning("Deck input unavailable: %s", exc)
         bank = [i for i in self.show.data["bank"] if self.show.scene(i)]
         if bank:
             self.engine.current = bank[0]
@@ -81,6 +99,8 @@ class App:
             asyncio.create_task(self._check_updates_later())
 
     async def stop(self, app: web.Application):
+        if self.osc:
+            self.osc.close()
         self.thread.running = False
         self.thread.join(timeout=2)
         self._status_task.cancel()
@@ -252,7 +272,30 @@ class App:
         elif op == "group_level":
             eng.group_levels[m["group"]] = max(0.0, min(1.0, float(m["value"])))
         elif op == "preview":
-            eng.preview_scene = m.get("scene")
+            with eng.lock:
+                eng.preview_scene = m.get("scene")
+                eng.scrub = m.get("beat") if not d["settings"].get("output_enabled") else None
+        elif op == "deck":
+            with eng.lock:
+                eng.mixer.control(m, clk.beat())
+                if m.get("playing") or m.get("follow"):
+                    eng.preview_scene = eng.scrub = eng.transition = eng.queued = None
+        elif op in ("song_save", "song_delete"):
+            songs = [s for s in d["songs"] if s["id"] != m["id"]]
+            if op == "song_save":
+                song = clean_song(m, set(d["bank"]))
+                if any(key(s["title"], s["artist"]) == key(song["title"], song["artist"]) for s in songs):
+                    await ws.send_json({"type": "error", "message": "That song already has a show."})
+                    return
+                songs.append(song)
+            if op == "song_delete":
+                with eng.lock:
+                    for i, deck in enumerate(eng.mixer.decks):
+                        if deck.song == m["id"]:
+                            eng.mixer.control({"index": i, "song": ""}, clk.beat())
+            d["songs"] = songs
+            show.mark_dirty()
+            await self.broadcast({"type": "songs", "songs": songs, "select": m["id"] if op == "song_save" else None})
         elif op == "identify":
             with eng.lock:
                 i = eng.layout.index.get(m["id"])
@@ -313,6 +356,12 @@ class App:
                     t["id"] = new_id("tr")
                 d["scenes"].append(sc)
                 d["bank"].append(sc["id"])
+                if m.get("song"):
+                    for song in d["songs"]:
+                        if song["id"] == m["song"]:
+                            for cue in song["cues"]:
+                                if cue["beat"] == m["beat"]:
+                                    cue["scene"] = sc["id"]
             else:
                 for i, s in enumerate(d["scenes"]):
                     if s["id"] == sc["id"]:
@@ -321,7 +370,14 @@ class App:
             show.mark_dirty()
             await self.broadcast({"type": "scene", "scene": sc, "bank": d["bank"], "select": op == "scene_add"},
                                  exclude=ws if op == "scene_update" else None)
+            if op == "scene_add" and m.get("song"):
+                await self.broadcast({"type": "songs", "songs": d["songs"], "select": m["song"]})
         elif op == "scene_delete":
+            if any(c["scene"] == m["id"] for s in d["songs"] for c in s["cues"]):
+                await ws.send_json({"type": "error", "message": "Replace this scene in Songs before deleting it."})
+                return
+            if eng.preview_scene == m["id"]:
+                eng.preview_scene = eng.scrub = None
             d["scenes"] = [s for s in d["scenes"] if s["id"] != m["id"]]
             d["bank"] = [i for i in d["bank"] if i != m["id"]]
             if eng.current == m["id"]:
@@ -347,7 +403,7 @@ class App:
             show.mark_dirty()
         elif op == "import_show":
             show.replace(m["show"])
-            eng.current = d["bank"][0] if d["bank"] else None
+            self.reset_transport()
             self._layout_changed()
             eng.touch()
             await self.apply_settings({})
@@ -357,7 +413,7 @@ class App:
             from .presets import default_show
             keep = d["settings"]
             show.replace({**default_show(), "settings": keep})
-            eng.current = show.data["bank"][0]
+            self.reset_transport()
             self._layout_changed()
             eng.touch()
             for w in list(self.clients):
@@ -403,6 +459,13 @@ class App:
                 res = []
             await ws.send_str(json.dumps({"type": "scan_result", "kind": kind, "results": res, "req": m.get("req")}))
 
+    def reset_transport(self):
+        with self.engine.lock:
+            self.engine.mixer = Mixer()
+            self.engine.mixer.listening = self.osc is not None
+            self.engine.preview_scene = self.engine.scrub = self.engine.transition = self.engine.queued = None
+            self.engine.current = next(iter(self.show.data["bank"]), None)
+
     def _layout_changed(self):
         self.engine.rebuild_layout()
         self.show.mark_dirty()
@@ -416,6 +479,8 @@ class App:
             else:
                 st[k] = v
         self.clock.use(st.get("clock_source", "internal"))
+        if st.get("output_enabled") and self.engine.scrub is not None:
+            self.engine.preview_scene = self.engine.scrub = None
         if "midi_inputs" in patch:
             self.midi.set_inputs(st.get("midi_inputs", []))
         if "dmx_interfaces" in patch:

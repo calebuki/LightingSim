@@ -174,7 +174,7 @@ class CompiledTrack:
         self._coarse: dict[int, np.ndarray] = {}
         self.cands = divisors(self.div)
         # shortest visible on/off segment as a fraction of one step
-        if self.env == "gate":
+        if self.env == "gate" and self.duty < 1:
             self.k = max(0.05, min(self.duty, 1 - self.duty))
         elif self.env in ("decay", "swell"):
             self.k = 0.5
@@ -200,7 +200,7 @@ class CompiledTrack:
         c = np.ones(n, dtype=np.int64)
         for d in self.cands:  # ascending -> ends at the fastest the light can do
             step = beat_ms / d
-            c = np.where((step * self.k >= mp) & (step >= up), d, c)
+            c = np.where((step * self.k >= mp) & (step >= up) & (step * self.k >= .95 * up), d, c)
         out = np.zeros(n)
         for cv in np.unique(c):
             m = c == cv
@@ -394,6 +394,9 @@ QUANT = {"now": 0, "beat": 1, "bar": 4, "2bar": 8, "4bar": 16, "8bar": 32}
 
 class Engine:
     def __init__(self, show, clock, outputs=None):
+        from .songs import Mixer
+        self.mixer = Mixer()
+        self.scrub = None
         self.show = show
         self.clock = clock
         self.outputs = outputs
@@ -461,6 +464,8 @@ class Engine:
         tr = dict(transition or st.get("transition", {"type": "fade", "beats": 2}))
         with self.lock:
             b = self.clock.beat()
+            self.mixer.control({"follow": False}, b)
+            self.preview_scene = self.scrub = None
             if self.current is None:
                 self.current = scene_id
                 self.queued = None
@@ -570,7 +575,10 @@ class Engine:
                 self._start_transition(self.queued, b)
             if self.transition and b < self.transition["start"] - 0.5:
                 self.transition["start"] = b
-            self._autopilot(b)
+            decks = self.mixer.resolve(self.show.data.get("songs", []), b, bpm * speed, t)
+            active = [d for d in decks if d["scene"]]
+            if not active:
+                self._autopilot(b)
 
             if lay.P == 0:  # a rig with only a TV still follows scenes
                 if self.transition and (b - self.transition["start"]) / self.transition["beats"] >= 1.0:
@@ -586,8 +594,20 @@ class Engine:
             bP = bF[lay.fid]
 
             scene_id = self.preview_scene or self.current
-            out = self._render_scene(self.compiled(scene_id), bF, bP, beat_ms, min_pulse, palette)
-            tr = self.transition
+            def render_at(sid, position):
+                times = position + look
+                return self._render_scene(self.compiled(sid), times, times[lay.fid], beat_ms, min_pulse, palette)
+
+            if active and not self.preview_scene:
+                mix = self.mixer.mix
+                out = render_at(active[0]["scene"], active[0]["local"])
+                if len(active) == 2 and mix > 0:
+                    right = render_at(active[1]["scene"], active[1]["local"])
+                    out = out * (1 - mix) + right * mix
+            else:
+                pos = self.scrub if self.preview_scene and self.scrub is not None and not live else b
+                out = render_at(scene_id, pos)
+            tr = None if active else self.transition
             if tr and not self.preview_scene:
                 p = (b - tr["start"]) / tr["beats"]
                 if p >= 1.0:
@@ -646,7 +666,11 @@ class Engine:
     def status(self) -> dict:
         b = self.clock.beat()
         tr = self.transition
+        with self.lock:
+            decks = self.mixer.resolve(self.show.data.get("songs", []), b, self.clock.bpm * self.clock.speed)
+            mixer = dict(decks=decks, mix=self.mixer.mix, follow=self.mixer.follow, listening=self.mixer.listening)
         return {
+            "mixer": mixer, "scrub": self.scrub,
             "beat": b,
             "current": self.current,
             "queued": self.queued and {"scene": self.queued["scene"], "at": self.queued["at"], "tr": self.queued["tr"]},
@@ -668,7 +692,7 @@ class Engine:
 class EngineThread(threading.Thread):
     """Runs the engine at a fixed rate and hands frames to the web server."""
 
-    def __init__(self, engine: Engine, on_frame, fps_sim: float = 30.0):
+    def __init__(self, engine: Engine, on_frame, fps_sim: float = 60.0):
         super().__init__(daemon=True, name="lightsim-engine")
         self.engine = engine
         self.on_frame = on_frame

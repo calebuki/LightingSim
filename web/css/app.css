@@ -336,3 +336,42 @@ kbd { color: var(--fg); }
 @media (prefers-reduced-motion: reduce) {
   .pad.queued { animation: none; }
 }
+
+/* Decks and timeline */
+[data-tab="songs"] #main { grid-template:"stage tv" minmax(0,1fr) "panel panel" minmax(280px,52vh) / 1fr 1fr; }
+#tab-songs { padding:14px 3vw; overflow:auto; border-top:1px solid var(--line); }
+#tab-songs > * { margin-bottom:10px; }
+.tools, .arrange { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.arrange { flex-wrap:nowrap; overflow:auto; gap:2px; }
+.arrange button { min-width:90px; overflow:hidden; justify-content:start; height:40px; background:var(--s1); border-top:3px solid; }
+#decks { display:grid; grid-template-columns:1fr minmax(210px,.7fr) 1fr; gap:14px; }
+.deck { display:grid; gap:7px; min-width:0; background:var(--s1); padding:12px; }
+.deck select { width:100%; min-width:0; }
+.mix { justify-items:center; }
+#tab-songs input[type=number] { width:78px; }
+#crossfade { width:120px; }
+.pat { grid-template-columns:minmax(0,1fr); gap:6px; }
+.timeline { overflow:auto; max-height:30vh; }
+.trows { grid-template-columns:minmax(0,1fr); }
+.trow { grid-template-columns:180px minmax(0,1fr) 136px; }
+.tlabel,.trow-tools { position:sticky; left:0; z-index:1; background:var(--bg); height:100%; }
+.trow-tools { right:0; left:auto; }
+.trow.sel .tlabel,.trow.sel .trow-tools { background:var(--s1); }
+.steps,.rail { touch-action:none; }
+.rail { display:flex; color:var(--fg3); cursor:crosshair; user-select:none; }
+.rail span { flex:1; border-left:1px solid var(--line2); padding-left:4px; }
+.rail span:nth-child(4n+1) { color:var(--fg); }
+.step { height:30px; background:linear-gradient(to top,var(--fg2) var(--value),var(--s2) var(--value)); }
+.sel .step { background:linear-gradient(to top,var(--fg) var(--value),var(--s2) var(--value)); }
+.step.repeat { opacity:.55; }
+.step.play::after { box-shadow:inset 2px 0 var(--alert),inset 0 -3px var(--alert); }
+.step:hover { outline:1px solid var(--warn); }
+.add-track { justify-self:start; }
+#view-tools { position:absolute; top:8px; left:8px; z-index:2; background:#151515de; color:#eee; }
+#view-tools .on { background:#eee; color:#151515; }
+#room { display:block; touch-action:none; cursor:grab; }
+@media(max-width:860px) {
+  #decks { grid-template-columns:1fr; }
+  .trow { grid-template-columns:110px minmax(0,1fr); }
+  .tlabel:hover { background:var(--bg); }
+}

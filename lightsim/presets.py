@@ -214,6 +214,7 @@ def default_show() -> dict:
     scenes = default_scenes()
     return {
         "version": SHOW_VERSION,
+        "songs": [],
         "name": "My Rig",
         "fixtures": demo_rig(),
         "scenes": scenes,

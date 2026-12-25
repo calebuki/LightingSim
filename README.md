@@ -47,6 +47,17 @@ rekordbox and LightingSim can run on the same laptop or on two machines on the s
 
 ---
 
+## Songs and two-deck shows
+
+Open **Songs**, enter the title and artist, and choose **New show**. The first cue starts on beat 1. Add scene changes at any beat, including fractional beats. Each cue restarts its scene. **Edit scene** changes the shared scene. **Make song copy** gives that cue an independent copy and excludes it from Auto. Show exports include the song library.
+
+- **Manual** works with Link, MIDI or internal tempo. Load A and B, press Play on each downbeat, and use the Beat field to seek. A single matched deck plays at full level. When both are playing, the crossfader blends lights and scene TV visuals. Held and per-screen overrides still take priority. Launching a pad exits song playback.
+- **Follow OSC** needs a separate local source of rekordbox metadata. Link alone carries no track names. For a sender using the [rkbx_link OSC format](https://github.com/MaimeD666/rkbx_link_hjk#all-osc-addresses), enable numbered deck updates and continuous beat messages to UDP 127.0.0.1 port 4460. Send /track/1/title and /track/1/artist as strings, /beat/1 as fractional beats since the first downbeat (zero-based), and optionally /bpm/1/current. Substitute 2 for deck B. Start LightingSim before loading tracks so it receives the metadata. Matching ignores case and extra whitespace. A deck releases after 450 ms without beat movement. Unmatched tracks leave control with the other deck or the normal scene.
+- In **Scenes**, set the step size, select a group or individual light, then drag to paint. Right-drag erases. Repeats become independent when painted unless **Link repeats** is checked. **Gate** uses On % for flash width. With Live off, drag the ruler to freeze a tick. Audition plays the scene and also drives hardware when Live is on.
+- In **Rig**, switch to **3D**. Drag a light to place it, orbit by dragging empty space, and scroll to zoom. Adjust depth, aim and tilt in the inspector. The 3D room uses a 4 m wall, approximate light output, up to eight spotlights and fourteen point sources for spill, and four shadow-casting floods. Use 2D for photo backgrounds and editing string endpoints. Three.js r180 and OrbitControls are bundled offline under web/vendor.
+
+---
+
 ## Budget hardware guide
 
 | What you want | Buy | Rough cost | Connects via | Fastest clean strobe at 128 BPM |

@@ -1,7 +1,7 @@
 // Pattern editor: scenes -> tracks -> (effect x step gate), with live playhead
 // and warnings when a light can't physically keep up with the subdivision.
 import { S, send, beatNow, scene } from './state.js';
-import { $, DIV_LABEL, RATE_OPTS, clamp, clone, colorOf, debounce, field, h, on, select, uid } from './util.js';
+import { $, DIV_LABEL, RATE_OPTS, clamp, clone, colorOf, field, h, on, select, uid } from './util.js';
 import { SOLIDS, VISUALS, resolveVisual } from './visuals/library.js';
 
 const GROUPS = ['floods', 'strips', 'strings', 'bulbs'];
@@ -41,7 +41,45 @@ const PARAM = {
 let root, ed = null;
 let selTrack = null; // id of the track whose settings are open
 const grids = []; // {grid, cells, t, last} for the playhead
-const sendScene = debounce(() => ed && send('scene_update', { scene: ed }), 90);
+let zoom = 1, brush = 1, linked = false;
+const undo = [], redo = [];
+function restore(from, to) {
+  if (!from.length) return;
+  to.push(ed);
+  ed = from.pop();
+  if (!ed.tracks.some(t=>t.id===selTrack)) selTrack = ed.tracks[0]?.id;
+  commit(true, false);
+}
+
+function tools() {
+  return h('div.tools',
+    h('button#undo',{disabled:!undo.length,onclick:()=>restore(undo,redo)},'Undo'),
+    h('button#redo',{disabled:!redo.length,onclick:()=>restore(redo,undo)},'Redo'),
+    'Brush',select([[1,'100%'],[.75,'75%'],[.5,'50%'],[.25,'25%'],[0,'Erase']],brush,v=>brush=+v),
+    h('label.check',h('input',{type:'checkbox',checked:linked,onchange:e=>linked=e.target.checked}),'Link repeats'),
+    'Zoom',select([[1,'Fit'],[2,'2x'],[4,'4x']],zoom,v=>{zoom=+v;renderEditor();}),
+    h('span.note#tick','Drag to paint / right-drag to erase'),
+    h('span.grow'),h('span#position'));
+}
+
+function ruler() {
+  const beats = ed.bars * 4;
+  const div = ed.tracks.find(t=>t.id===selTrack)?.gate.div || 1;
+  const rail = h('div.rail',Array.from({length:beats},(_,i)=>h('span',Math.floor(i/4)+1+'.'+(i%4+1))));
+  function seek(e) {
+    const r = rail.getBoundingClientRect();
+    const tick = clamp(Math.floor((e.clientX-r.left)/r.width*beats*div),0,beats*div-1);
+    const swing = ed.tracks.find(t=>t.id===selTrack)?.gate.swing || 0;
+    const beat = (tick + (div%2===0 && tick%2 ? swing : 0) + 1e-7)/div;
+    send('preview',{scene:ed.id,beat});
+  }
+  rail.onpointerdown = e => {
+    if(S.show.settings.output_enabled) return;
+    rail.setPointerCapture(e.pointerId); seek(e);
+  };
+  rail.onpointermove = e => { if(rail.hasPointerCapture(e.pointerId)) seek(e); };
+  return h('div.trow',h('span.tlabel', S.show.settings.output_enabled?'Live output':'Scrub ruler'),rail,h('span'));
+}
 
 export function initPatterns() {
   root = $('#tab-scenes');
@@ -52,16 +90,32 @@ export function initPatterns() {
     else renderHead();
   });
   on('palette', () => ed && renderEditor());
-  on('tab', (t) => t === 'scenes' && loadEditor());
-  on('fixtures', () => ed && renderWarnings());
+  on('tab', t => {
+    if (t === 'scenes') loadEditor();
+    else if (S.status?.engine.preview) send('preview',{scene:null});
+  });
+  on('settings',()=>ed && renderEditor());
+  window.addEventListener('keydown',e=>{
+    if(S.tab!=='scenes'||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='z'||e.target.closest('input')) return;
+    e.preventDefault();
+    if(e.shiftKey) restore(redo,undo); else restore(undo,redo);
+  });
+  on('fixtures', () => ed && renderEditor());
   on('status', () => ed && renderWarningsThrottled());
   (function loop() { playhead(); requestAnimationFrame(loop); })();
 }
 
-function commit(rerender = false) {
+function commit(rerender = false, record = true) {
   const i = S.show.scenes.findIndex((s) => s.id === ed.id);
-  if (i >= 0) S.show.scenes[i] = clone(ed);
-  sendScene();
+  if (i < 0) return;
+  if(record) {
+    undo.push(S.show.scenes[i]);
+    if(undo.length>60) undo.shift();
+    redo.length=0;
+  }
+  S.show.scenes[i] = clone(ed);
+  send('scene_update',{scene:ed});
+  if ($('#undo')) { $('#undo').disabled=!undo.length; $('#redo').disabled=!redo.length; }
   if (rerender) renderEditor();
 }
 
@@ -82,6 +136,8 @@ function newTrack() {
 function loadEditor() {
   if (!scene(S.editScene)) S.editScene = S.show.bank[0] || null;
   const sc = scene(S.editScene);
+  if (ed?.id !== sc?.id || JSON.stringify(ed)!==JSON.stringify(sc)) undo.length=redo.length=0;
+  if (S.status?.engine.preview && S.status.engine.preview!==sc?.id) send('preview',{scene:null});
   ed = sc ? clone(sc) : null;
   if (ed && !ed.tracks.some((t) => t.id === selTrack)) selTrack = ed.tracks[0]?.id || null;
   renderEditor();
@@ -95,11 +151,15 @@ function renderEditor() {
     return;
   }
   const t = ed.tracks.find((x) => x.id === selTrack);
+  const left = $('.timeline',root)?.scrollLeft || 0;
+  const width = ed.bars*4*Math.max(44,...ed.tracks.map(tr=>tr.gate.div*13))*zoom+350;
   root.replaceChildren(h('div.pat',
     h('div.pat-head#pat-head'),
-    h('div.trows', ed.tracks.map((tr, i) => trackRow(tr, i)),
-      h('button.add-track', { onclick: () => { const nt = newTrack(); ed.tracks.push(nt); selTrack = nt.id; commit(true); } }, 'Add track')),
+    tools(),
+    h('div.timeline',h('div.trows',{style:{minWidth:width+'px'}},ruler(),ed.tracks.map((tr,i)=>trackRow(tr,i)))),
+      h('button.add-track', { onclick: () => { const nt = newTrack(); ed.tracks.push(nt); selTrack = nt.id; commit(true); } }, 'Add track'),
     t ? trackPanel(t, ed.tracks.indexOf(t)) : null));
+  $('.timeline',root).scrollLeft=left;
   renderHead();
   renderWarnings();
 }
@@ -123,8 +183,8 @@ function renderHead() {
     h('label.check', { title: 'Autopilot skips this scene' },
       h('input#sc-utility', { type: 'checkbox', checked: !!ed.utility, onchange: (e) => { ed.utility = e.target.checked; commit(); } }), 'Skip in auto'),
     h('span.grow'),
-    h('button', { class: previewing ? 'on' : '', title: 'Play this scene while editing',
-      onclick: (e) => { const on = S.status?.engine.preview !== ed.id; send('preview', { scene: on ? ed.id : null }); e.target.classList.toggle('on', on); } }, 'Audition'),
+    h('button#audition', { class: previewing ? 'on' : '', title: 'Play this scene while editing',
+      onclick: (e) => { const on = S.status?.engine.preview !== ed.id || S.status.engine.scrub != null; send('preview', { scene: on ? ed.id : null }); e.target.classList.toggle('on', on); } }, 'Audition'),
     h('button', { onclick: () => send('launch', { scene: ed.id }) }, 'Launch'),
     h('button', { onclick: newScene }, 'New'),
     h('button', { onclick: () => send('scene_add', { scene: { ...clone(ed), name: ed.name + ' copy' } }) }, 'Copy'),
@@ -139,35 +199,24 @@ function confirmDelete(btn) {
   setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'Delete'; btn.classList.remove('alert'); } }, 3000);
 }
 
-function maxBarsFor(div) { return [8, 4, 2, 1].find((b) => b * 4 * div <= 128 && b <= ed.bars) || 1; }
+function maxBarsFor(div) { return [8, 4, 2, 1].find((b) => b <= ed.bars) || 1; }
 
 /** Change subdivision/length but keep the rhythm where it was in time. */
 function resample(t, div, bars) {
   const g = t.gate;
   const oldN = g.steps.length, oldDiv = g.div;
   const n = bars * 4 * div;
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const beat = i / div;
-    const j = Math.floor(beat * oldDiv + 1e-6);
-    const ratio = oldDiv / div;
-    if (Number.isInteger(ratio) && ratio > 1) {
-      // coarser: a new step is lit if any old step inside it was
-      let m = 0;
-      for (let q = 0; q < ratio; q++) m = Math.max(m, g.steps[(j + q) % oldN]);
-      out.push(m);
-    } else {
-      // finer: only the first sub-step of an old step inherits the hit
-      const onGrid = Math.abs(beat * oldDiv - j) < 1e-6;
-      out.push(onGrid ? g.steps[j % oldN] : 0);
-    }
+  const out = Array(n).fill(0);
+  for (let i=0; i<bars*4*oldDiv; i++) {
+    const k = Math.min(n-1,Math.round(i*div/oldDiv));
+    out[k] = Math.max(out[k],g.steps[i%oldN]);
   }
   g.div = div; g.bars = bars; g.steps = out;
 }
 
 function targetLabel(t) {
   const tg = t.target?.length ? t.target : ['all'];
-  return tg.includes('all') ? 'All' : tg.map((g) => g[0].toUpperCase() + g.slice(1)).join('+');
+  return tg.includes('all') ? 'All' : tg.map((g) => S.show.fixtures.find(f=>f.id===g)?.name || g[0].toUpperCase() + g.slice(1)).join('+');
 }
 
 // ------------------------------------------------------------------ one row per track
@@ -195,7 +244,7 @@ function trackPanel(t, i) {
   const setTarget = (grp) => {
     if (grp === 'all') t.target = ['all'];
     else {
-      let s = target.filter((x) => x !== 'all');
+      let s = target.filter((x) => GROUPS.includes(x));
       s = s.includes(grp) ? s.filter((x) => x !== grp) : [...s, grp];
       t.target = s.length ? s : ['all'];
     }
@@ -205,14 +254,16 @@ function trackPanel(t, i) {
   const fill = (fn) => () => { fn(); commit(true); };
   return h('div.tpanel',
     h('div.ctl',
-      field('Track', h('input.tname', { type: 'text', value: t.name, oninput: (e) => { t.name = e.target.value; commit(); } })),
+      field('Track', h('input.tname', { type: 'text', value: t.name, oninput: (e) => { t.name = e.target.value; root.querySelector('.sel .tlabel b').textContent=t.name; commit(); } })),
       field('Lights', h('span.seg', ['all', ...GROUPS].map((grp) =>
         h('button', { class: target.includes(grp) ? 'on' : '', onclick: () => setTarget(grp) }, grp === 'all' ? 'All' : grp[0].toUpperCase() + grp.slice(1))))),
+      field('Fixture',select([['','Groups'],...S.show.fixtures.filter(f=>f.shape!=='screen').map(f=>[f.id,f.name])],
+        S.show.fixtures.some(f=>f.id===target[0])?target[0]:'',v=>{t.target=[v||'all'];commit(true);})),
       field('Step', select(S.divs.map((d) => [d, DIV_LABEL[d]]), g.div, (v) => { const d = parseInt(v); resample(t, d, Math.min(g.bars, maxBarsFor(d))); commit(true); })),
       field('Length', select([1, 2, 4, 8].filter((b) => b <= maxBars).map((b) => [b, `${b} bar${b > 1 ? 's' : ''}`]), Math.min(g.bars, maxBars),
         (v) => { resample(t, g.div, parseInt(v)); commit(true); })),
-      field('Shape', select(ENV, g.env, (v) => { g.env = v; commit(); renderWarnings(); })),
-      field('On %', h('input', { type: 'number', min: 5, max: 100, step: 5, value: Math.round((g.duty ?? 0.5) * 100),
+      field('Shape', select(ENV, g.env, (v) => { g.env = v; commit(true); })),
+      field('On %', h('input', { disabled: !['gate','decay','swell'].includes(g.env), type: 'number', min: 5, max: 100, step: 5, value: Math.round((g.duty ?? 0.5) * 100),
         onchange: (e) => { g.duty = clamp(e.target.value / 100, 0.05, 1); commit(); renderWarnings(); } })),
       field('Spread', select(SPREAD, g.spread, (v) => { g.spread = v; commit(); })),
       field('Slow lights', select(FALLBACK, g.fallback, (v) => { g.fallback = v; commit(); renderWarnings(); })),
@@ -233,53 +284,64 @@ function trackPanel(t, i) {
         ['Invert', () => g.steps.forEach((v, k) => (g.steps[k] = v > 0 ? 0 : 1))],
         ['◀', () => g.steps.push(g.steps.shift())], ['▶', () => g.steps.unshift(g.steps.pop())],
         ['Random', () => g.steps.forEach((_, k) => (g.steps[k] = Math.random() < 0.35 ? (Math.random() < 0.3 ? 0.5 : 1) : 0))],
-      ].map(([label, fn]) => h('button.xs', { onclick: fill(fn) }, label))),
+      ].map(([label, fn]) => h('button.xs', { disabled:label==='Offbeats' && g.div%2!==0, onclick: fill(fn) }, label))),
     h('div.warnings', { 'data-track': t.id }));
 }
 
 function stepGrid(t) {
-  const g = t.gate;
-  const n = g.steps.length;
-  const grid = h('div.steps', { style: { gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` } });
-  const cells = g.steps.map((v, k) => h('div.step', {
-    'data-k': k,
-    class: [k % (g.div * 4) === 0 ? 'bar' : k % g.div === 0 ? 'beat' : '', v >= 0.99 ? 'v1' : v > 0 ? 'vh' : ''].join(' '),
+  const g=t.gate, n=ed.bars*4*g.div;
+  let loop=g.steps.length, expanded=false;
+  const grid=h('div.steps',{style:{gridTemplateColumns:'repeat('+n+', minmax(0,1fr))'}});
+  const cells=Array.from({length:n},(_,k)=>h('div.step',{
+    class:(k%loop===0?'bar':k%g.div===0?'beat':'')+(k>=loop?' repeat':'')
   }));
+  const draw=k=>{
+    const v=g.steps[k%loop];
+    cells[k].style.setProperty('--value',v*100+'%');
+    cells[k].title='Bar '+(1+Math.floor(k/g.div/4))+' / Beat '+(1+Math.floor(k/g.div)%4)+' / Tick '+(1+k%g.div)+' of '+g.div+' / '+Math.round(v*100)+'%';
+  };
+  cells.forEach((_,k)=>draw(k));
   grid.append(...cells);
-  let paint = null;
-  const apply = (cell) => {
-    const k = +cell.dataset.k;
-    if (g.steps[k] === paint) return;
-    g.steps[k] = paint;
-    cell.classList.toggle('v1', paint >= 0.99);
-    cell.classList.toggle('vh', paint > 0 && paint < 0.99);
+  let paint=null, last;
+  const hit=e=>{
+    const r=grid.getBoundingClientRect();
+    return clamp(Math.floor((e.clientX-r.left)*n/r.width),0,n-1);
   };
-  grid.addEventListener('contextmenu', (e) => e.preventDefault());
-  grid.addEventListener('pointerdown', (e) => {
-    const cell = e.target.closest('.step');
-    if (!cell) return;
+  const move=e=>{
+    const k=hit(e);
+    if(paint!==null) {
+      for(let j=Math.min(k,last);j<=Math.max(k,last);j++){
+        g.steps[j%loop]=paint;
+        for(let a=j%loop;a<n;a+=loop) draw(a);
+      }
+      last=k;
+    }
+    $('#tick').textContent=cells[k].title;
+  };
+  grid.oncontextmenu=e=>e.preventDefault();
+  grid.onpointerdown=e=>{
+    if(paint!==null) return;
     e.preventDefault();
-    if (selTrack !== t.id) { selTrack = t.id; root.querySelectorAll('.trow').forEach((r) => r.classList.toggle('sel', r.dataset.track === t.id)); }
-    const cur = g.steps[+cell.dataset.k];
-    const half = e.shiftKey || e.button === 2;
-    paint = cur > 0 && (!half || cur < 0.99) ? 0 : half ? 0.5 : 1;
-    apply(cell);
+    selTrack=t.id;
+    if (!linked && loop<n) {
+      resample(t,g.div,ed.bars);
+      loop=n;
+      expanded=true;
+      cells.forEach(cell=>cell.classList.remove('repeat'));
+    }
+    last=hit(e);
+    const value = e.button === 2 ? 0 : e.shiftKey ? .5 : brush;
+    paint=g.steps[last%loop]===value?0:value;
     grid.setPointerCapture(e.pointerId);
-  });
-  grid.addEventListener('pointermove', (e) => {
-    if (paint == null) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    if (el && el.parentElement === grid) apply(el);
-  });
-  const end = () => {
-    if (paint == null) return;
-    paint = null;
-    commit();
-    if (!root.querySelector(`.tpanel .warnings[data-track="${t.id}"]`)) renderEditor(); // switched track: show its settings
+    move(e);
   };
-  grid.addEventListener('pointerup', end);
-  grid.addEventListener('pointercancel', end);
-  grids.push({ grid, cells, t, last: -1 });
+  grid.onpointermove=move;
+  grid.onlostpointercapture=()=>{
+    if(paint===null) return;
+    paint=null;
+    commit(expanded || !root.querySelector('.tpanel .warnings[data-track="'+t.id+'"]'));
+  };
+  grids.push({grid,cells,t,last:-1});
   return grid;
 }
 
@@ -353,7 +415,7 @@ export function analyzeTrack(t) {
   const fps = st.fps || 60;
   const cap = st.max_flash_hz || 0;
   const g = t.gate;
-  const k = g.env === 'gate' ? Math.max(0.05, Math.min(g.duty, 1 - g.duty)) : ['decay', 'swell'].includes(g.env) ? 0.5 : 1;
+  const k = g.env === 'gate' && g.duty < 1 ? Math.max(0.05, Math.min(g.duty, 1 - g.duty)) : ['decay', 'swell'].includes(g.env) ? 0.5 : 1;
   const tgt = t.target?.length ? t.target : ['all'];
   const fxs = S.show.fixtures.filter((f) => f.shape !== 'screen' && (tgt.includes('all') || tgt.includes(f.group) || tgt.includes(f.id)));
   if (!fxs.length) return [{ info: true, text: 'No lights in this group.' }];
@@ -362,7 +424,7 @@ export function analyzeTrack(t) {
     const mp = Math.max(f.caps.min_pulse_ms, cap > 0 ? 500 / cap : 0);
     const up = 980 / Math.min(f.caps.update_hz, fps);
     let c = 1;
-    for (const d of divisors(g.div)) { const step = beatMs / d; if (step * k >= mp && step >= up) c = d; }
+    for (const d of divisors(g.div)) { const step = beatMs / d; if (step * k >= mp && step >= up && step * k >= .95 * up) c = d; }
     if (c < g.div) (groups.get(c) || groups.set(c, []).get(c)).push(f.name);
   }
   const out = [];
@@ -399,11 +461,19 @@ function renderWarningsThrottled() {
 // ------------------------------------------------------------------ playhead
 function playhead() {
   if (!root || root.hidden || !grids.length) return;
-  const b = beatNow();
+  const e=S.status?.engine;
+  const preview=e?.preview===ed.id;
+  const deck=e?.mixer.decks.find(d=>d.scene===ed.id);
+  const b=preview && e.scrub!=null ? e.scrub : !preview && deck ? deck.local+beatNow()-e.beat : beatNow();
+  const btn=$('#audition');
+  btn.classList.toggle('on',preview);
+  btn.textContent=preview?(e.scrub==null?'Stop audition':'Resume'):'Audition';
+  const position=((b%(ed.bars*4))+ed.bars*4)%(ed.bars*4);
+  $('#position').textContent='Bar '+(1+Math.floor(position/4))+' / Beat '+(1+position%4).toFixed(2);
   for (const gr of grids) {
     const g = gr.t.gate;
-    const n = gr.cells.length;
-    const k = ((Math.floor(b * g.div) % n) + n) % n;
+    const x=position*g.div;
+    const k=g.swing && g.div%2===0 ? 2*Math.floor(x/2)+Number(x%2>=1+g.swing) : Math.floor(x);
     if (k === gr.last) continue;
     gr.cells[gr.last]?.classList.remove('play');
     gr.cells[k]?.classList.add('play');

@@ -46,6 +46,7 @@ const handlers = {
     if (S.editScene === m.id) S.editScene = S.show.bank[0] || null;
     emit('scenes');
   },
+  songs(m) { S.show.songs = m.songs; emit('songs', m.select); },
   bank(m) { S.show.bank = m.bank; emit('scenes'); },
   palette(m) { S.show.palette = m.palette; emit('palette'); },
   settings(m) { S.show.settings = m.settings; emit('settings'); },

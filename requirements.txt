@@ -1,4 +1,5 @@
 aiohttp>=3.9
+python-osc>=1.9,<3
 numpy>=1.26
 pyserial>=3.5
 # optional extras: rekordbox sync (Ableton Link) and MIDI controllers/clock

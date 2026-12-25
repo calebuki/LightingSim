@@ -38,6 +38,14 @@ export class TV {
     if (set.hold && set.held) return { vis: resolveVisual(set.held) };
     if (!e) return { vis: resolveVisual(null) };
     if (e.preview) return { vis: visualOfScene(e.preview) };
+    const decks = e.mixer?.decks.filter(d => d.scene) || [];
+    if (decks.length) {
+      const mix = e.mixer.mix;
+      const a = visualOfScene(decks[0].scene);
+      if (decks.length === 1 || mix === 0) return {vis:a};
+      const vis = visualOfScene(decks[1].scene);
+      return mix === 1 ? {vis} : {vis, from:a, mix, mixType:'fade'};
+    }
     let cur = e.current, tr = e.transition;
     const q = e.queued;
     if (q && beat >= q.at) {
@@ -86,7 +94,7 @@ export class TV {
     this.r.setPalette(S.show.palette.colors);
     const st = S.show.settings;
     const bpm = Math.max(1, (S.status?.clock.bpm || S.bpm || 120) * (S.speed || 1));
-    const beat = beatNow() + (latencyMs / 60000) * bpm;
+    const beat = S.status?.engine.scrub ?? (beatNow() + (latencyMs / 60000) * bpm);
     const inBeat = beat - Math.floor(beat);
     const limit = st.max_flash_hz || 0;
     const maxDiv = limit > 0 ? Math.max(0.25, (limit * 60) / bpm) : 64;

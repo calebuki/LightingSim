@@ -6,6 +6,7 @@ import { wallOutputs } from './tvpanel.js';
 import { tvBox } from './visuals/walls.js';
 import { StageRenderer } from './stage-gl.js';
 
+let space;
 let cv, ctx, W = 0, H = 0, dpr = 1;
 let rect = { ox: 0, oy: 0, w: 1, h: 1 };
 let lay = { P: 0, offsets: [0], pos: [] };
@@ -226,7 +227,7 @@ function paintBodies() {
       c.strokeStyle = '#141413'; c.lineWidth = 2.8 * s;
       c.beginPath(); c.moveTo(X(f.x), Y(f.y)); c.lineTo(X(f.x2), Y(f.y2)); c.stroke();
     } else if (f.shape === 'string') {
-      c.strokeStyle = '#101010'; c.lineWidth = Math.max(1, 1.4 * u);
+      c.strokeStyle = '#343437'; c.lineWidth = Math.max(1, 1.4 * u);
       c.beginPath();
       for (let k = 0; k <= 40; k++) {
         const t = k / 40;
@@ -252,6 +253,11 @@ function paintBodies() {
       brass.addColorStop(0, '#2a2925'); brass.addColorStop(0.45, '#6b6a62'); brass.addColorStop(1, '#1f1e1b');
       c.fillStyle = brass;
       c.fillRect(x - 4.6 * s, y - 16 * s, 9.2 * s, 8 * s);
+      c.fillStyle='#999589';
+      for(let j=0;j<3;j++) c.fillRect(x-5*s,y-(15-j*2)*s,10*s,.7*s);
+      c.strokeStyle='#bc915d'; c.lineWidth=.9*s;
+      c.beginPath(); c.moveTo(x-3*s,y-6*s); c.lineTo(x-2*s,y+4*s);
+      c.lineTo(x+2*s,y+4*s); c.lineTo(x+3*s,y-6*s); c.stroke();
       const g = c.createRadialGradient(x - 3 * s, y - 3 * s, 0.5 * s, x, y, 10 * s);
       g.addColorStop(0, 'rgba(240,238,230,.8)');
       g.addColorStop(0.5, 'rgba(190,188,180,.42)');
@@ -282,6 +288,11 @@ function paintBodies() {
       for (let k = 0; k < 5; k++) c.fillRect(-13 * s + k * 3.4 * s, -13 * s, 1.6 * s, 26 * s);
       c.fillStyle = '#50504c'; // bezel
       c.fillRect(5 * s, -13 * s, 3 * s, 26 * s);
+      c.fillStyle = '#99b3c5';
+      c.fillRect(8*s,-10*s,1.6*s,20*s);
+      c.strokeStyle='#737575'; c.lineWidth=1.6*s;
+      c.beginPath(); c.moveTo(-3*s,-9*s); c.lineTo(-16*s,-9*s);
+      c.lineTo(-16*s,9*s); c.lineTo(-3*s,9*s); c.stroke();
       c.fillStyle = '#6a6a65'; // yoke pivot
       c.beginPath(); c.arc(-3 * s, 0, 2.4 * s, 0, 7); c.fill();
       c.restore();
@@ -306,6 +317,10 @@ function draw() {
   lastT = now;
   if (!S.show || !W || !H) return;
   stepPhysics(dt);
+  if (space?.visible) {
+    space.draw(W,H,lay,disp,wallOutputs());
+    return;
+  }
   const st = S.show.settings.stage;
   const fxs = S.show.fixtures;
   const u = unit();
@@ -496,6 +511,21 @@ function onUp() {
 // ------------------------------------------------------------------ init
 export function initStage() {
   cv = $('#stage');
+  function switchView(active) {
+    if(space) space.visible=active;
+    $('#flat').classList.toggle('on',!active);
+    $('#space').classList.toggle('on',active);
+    $('#home-view').hidden=!active;
+    cv.hidden=glCanvas.hidden=active;
+  }
+  $('#flat').onclick=()=>switchView(false);
+  $('#space').onclick=async()=>{
+    try {
+      space ??= new (await import('./space.js')).Room(cv.parentElement);
+      switchView(true);
+    } catch(err) { console.error(err); emit('server-error','3D requires WebGL 2.'); }
+  };
+  $('#home-view').onclick=()=>space.reset();
   ctx = cv.getContext('2d');
   glCanvas = $('#stage-gl');
   gl = new StageRenderer(glCanvas);

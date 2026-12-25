@@ -66,6 +66,8 @@ class Show:
             Show._migrate_v2(out)
         if d.get("version", 1) < 3:
             Show._migrate_v3(out)
+        from .songs import clean_song
+        out["songs"] = [clean_song(s, ids) for s in out["songs"]]
         out["version"] = SHOW_VERSION
         return out
 
