@@ -1,5 +1,6 @@
 """Two volatile transports over a persistent library of beat-indexed scenes."""
 import math
+import sys
 import time
 from dataclasses import dataclass
 
@@ -33,22 +34,68 @@ class Deck:
     received: float = -math.inf
     bpm: float = 0
     sampled: bool = False
+    seconds: float = 0
+    resolution: float = 0
+    rate: float = 1
+    timeout: float = .45
 
 
 class Mixer:
     def __init__(self):
         self.decks = [Deck(), Deck()]
         self.inputs = [Deck(), Deck()]
-        self.follow = False
+        self.source = "rekordbox" if sys.platform in ("win32", "darwin") else "manual"
+        self.display = [Deck(), Deck()]
+        self.message = "Waiting for Rekordbox"
+        self.last_read = -math.inf
         self.mix = 0.0
         self.listening = False
+
+    @property
+    def follow(self):
+        return self.source != "manual"
+
+    def update_display(self, readings, now, message):
+        self.message, self.last_read = message, now
+        for i, r in enumerate(readings):
+            d = self.display[i]
+            if r is None:
+                self.display[i] = Deck()
+                continue
+            if (r.title, r.artist) != (d.title, d.artist) or now - d.received > 2:
+                d = self.display[i] = Deck(title=r.title, artist=r.artist)
+            dt = now - d.received
+            change = r.seconds - d.seconds
+            if d.sampled and change:
+                # Distinguish normal advancement from a seek on a paused deck.
+                advancing = 0 < change <= 2 * dt + r.resolution + .05
+                if advancing or now - d.moved < d.timeout:
+                    d.moved = now
+                if advancing and dt > .04 and r.resolution <= .1:
+                    d.rate = .8*d.rate + .2*min(1.5, max(.5, change/dt))
+            if not d.sampled or change:
+                d.timeout = max(.45, r.resolution * 1.5, min(1.5, dt * 2.5) if d.sampled else 0)
+            d.sampled, d.received = True, now
+            d.seconds, d.resolution, d.bpm = r.seconds, r.resolution, r.bpm
+            d.beat = r.seconds * r.bpm / 60
 
     def control(self, msg, clock):
         if "mix" in msg:
             self.mix = min(1., max(0., float(msg["mix"])))
-        if "follow" in msg:
-            self.follow = bool(msg["follow"])
-            self.decks = [Deck(), Deck()]
+        if "source" in msg or "follow" in msg:
+            source = msg.get("source", "osc" if msg.get("follow") else "manual")
+            if source not in ("manual", "osc", "rekordbox"):
+                raise ValueError("Unknown deck source")
+            if source != self.source:
+                for deck in self.decks:
+                    if deck.playing:
+                        deck.beat += clock - deck.anchor
+                        deck.playing = False
+                self.source = source
+                self.display = [Deck(), Deck()]
+                self.message = "Waiting for Rekordbox"
+        elif "index" in msg and self.follow:
+            self.source = "manual"
         if "index" in msg:
             d = self.decks[int(msg["index"])]
             if d.playing:
@@ -81,19 +128,30 @@ class Mixer:
     def resolve(self, songs, clock, bpm, now=None):
         now = time.perf_counter() if now is None else now
         rows = []
-        for i, src in enumerate(self.inputs):
+        native = self.source == "rekordbox"
+        sources = self.display if native else self.inputs
+        for i, src in enumerate(sources):
+            if native and now - self.last_read > 2:
+                src = Deck()
+            seconds = None
             d = self.decks[i]
             if self.follow:
                 song = next((s for s in songs if key(s["title"], s["artist"]) == key(src.title, src.artist)), None)
-                playing = now - src.moved < .45
-                beat = src.beat + ((now - src.received) * (src.bpm or bpm) / 60 if playing else 0)
+                playing = now - src.moved < src.timeout
+                if native:
+                    # Interpolate between clock changes, including whole-second displays.
+                    seconds = src.seconds + (max(0., now - src.moved) * src.rate if playing else 0)
+                    beat = seconds * src.bpm / 60
+                else:
+                    beat = src.beat + ((now - src.received) * (src.bpm or bpm) / 60 if playing else 0)
             else:
                 song = next((s for s in songs if s["id"] == d.song), None)
                 playing = d.playing and bool(song)
                 beat = d.beat + (clock - d.anchor if playing else 0)
             cue = next((c for c in reversed(song["cues"]) if c["beat"] <= beat), None) if song else None
             rows.append(dict(song=song["id"] if song else "", playing=playing, beat=beat,
-                             title=src.title, artist=src.artist, scene=cue["scene"] if cue and playing else None,
+                             seconds=seconds if src.title else None, bpm=src.bpm if self.follow else None,
+                             title=src.title if self.follow else "", artist=src.artist if self.follow else "", scene=cue["scene"] if cue and playing else None,
                              local=beat - cue["beat"] if cue else 0))
         return rows
 

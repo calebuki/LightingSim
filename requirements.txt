@@ -8,3 +8,6 @@ mido>=1.3
 python-rtmidi>=1.5
 # native app window (Edge WebView2 on Windows, WebKit on macOS)
 pywebview>=5.0
+psutil>=5.9; sys_platform == "win32"
+pythonnet>=3.0; sys_platform == "win32"
+pyobjc-framework-ApplicationServices; sys_platform == "darwin"

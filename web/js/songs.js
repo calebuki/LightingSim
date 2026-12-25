@@ -16,16 +16,18 @@ export function initSongs() {
   on('songs', (id) => choose(id || ''));
   on('status', ({ engine }) => {
     const m = engine.mixer;
-    const sig = JSON.stringify([m.follow, m.listening, ...m.decks.map((d) => [d.song, d.title, d.artist, d.playing])]);
+    const sig = JSON.stringify([m.source, m.message, m.listening, ...m.decks.map((d) => [d.song, d.title, d.artist, d.playing])]);
     if (last !== sig) {
       last = sig;
       renderDecks();
     }
     m.decks.forEach((d, i) => {
       const status = $('#transport' + i);
-      if (status)
-        status.textContent =
-          'Beat ' + (d.beat + 1).toFixed(2) + '  ·  ' + (scene(d.scene)?.name || (d.playing ? 'No match' : 'Stopped'));
+      if (!status) return;
+      const time = d.seconds == null ? '' : Math.floor(d.seconds / 60) + ':' +
+        (Math.floor(d.seconds * 10) % 600 / 10).toFixed(1).padStart(4, '0') + ' · ' + d.bpm + ' BPM · ~';
+      status.textContent = m.follow && !d.title ? '' : time + 'Beat ' + (d.beat + 1).toFixed(2) +
+        ' · ' + (scene(d.scene)?.name || (d.playing ? 'Playing · No match' : 'Stopped'));
     });
     const fader = $('#crossfade');
     if (fader && document.activeElement !== fader) fader.value = m.mix;
@@ -43,7 +45,7 @@ function renderDecks() {
       'div.deck',
       h('strong', 'Deck ' + 'AB'[index]),
       m.follow
-        ? h('span', label(d) || 'Waiting for track')
+        ? h('span', label(d) || 'No track detected')
         : select(options, d.song, (song) => action({ song }), { 'aria-label': 'Deck ' + 'AB'[index] }),
       h(
         'div.tools',
@@ -81,12 +83,12 @@ function renderDecks() {
       'div.deck.mix',
       h(
         'div.tools',
-        h('button', { class: !m.follow ? 'on' : '', onclick: () => m.follow && deck({ follow: false }) }, 'Manual'),
-        h(
-          'button',
-          { class: m.follow ? 'on' : '', disabled: !m.listening, onclick: () => !m.follow && deck({ follow: true }) },
-          'Follow OSC',
-        ),
+        ...[['rekordbox', 'Rekordbox'], ['manual', 'Manual'], ['osc', 'OSC']].map(([source, name]) =>
+          h('button', {
+            class: m.source === source ? 'on' : '',
+            disabled: (source === 'rekordbox' && !m.native) || (source === 'osc' && !m.listening),
+            onclick: () => m.source !== source && deck({ source }),
+          }, name)),
       ),
       h('span#balance'),
       h(
@@ -107,7 +109,8 @@ function renderDecks() {
     ),
     strip(m.decks[1], 1),
   );
-  $('#osc-info').textContent = m.listening
+  $('#osc-info').textContent = m.source === 'rekordbox' ? m.message : m.source === 'manual'
+    ? 'Load a show on each deck and press Play on the downbeat.' : m.listening
     ? 'Rekordbox via OSC · 127.0.0.1:4460 · Send deck 1/2 title, artist and continuous beat. Link supplies tempo only.'
     : 'OSC port 4460 unavailable. Close the other listener and restart.';
 }

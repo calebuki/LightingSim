@@ -18,6 +18,7 @@ Realism:
 from __future__ import annotations
 
 import math
+import sys
 import random
 import threading
 import time
@@ -464,7 +465,10 @@ class Engine:
         tr = dict(transition or st.get("transition", {"type": "fade", "beats": 2}))
         with self.lock:
             b = self.clock.beat()
-            self.mixer.control({"follow": False}, b)
+            if self.mixer.follow:
+                self.mixer.control({"source": "manual"}, b)
+            for deck in self.mixer.decks:
+                deck.playing = False
             self.preview_scene = self.scrub = None
             if self.current is None:
                 self.current = scene_id
@@ -594,15 +598,17 @@ class Engine:
             bP = bF[lay.fid]
 
             scene_id = self.preview_scene or self.current
-            def render_at(sid, position):
-                times = position + look
-                return self._render_scene(self.compiled(sid), times, times[lay.fid], beat_ms, min_pulse, palette)
+
+            def render_at(sid, position, tempo=None):
+                period = 60000. / tempo if tempo else beat_ms
+                times = position + (lay.latency / period if live else look)
+                return self._render_scene(self.compiled(sid), times, times[lay.fid], period, min_pulse, palette)
 
             if active and not self.preview_scene:
                 mix = self.mixer.mix
-                out = render_at(active[0]["scene"], active[0]["local"])
+                out = render_at(active[0]["scene"], active[0]["local"], active[0]["bpm"])
                 if len(active) == 2 and mix > 0:
-                    right = render_at(active[1]["scene"], active[1]["local"])
+                    right = render_at(active[1]["scene"], active[1]["local"], active[1]["bpm"])
                     out = out * (1 - mix) + right * mix
             else:
                 pos = self.scrub if self.preview_scene and self.scrub is not None and not live else b
@@ -668,7 +674,9 @@ class Engine:
         tr = self.transition
         with self.lock:
             decks = self.mixer.resolve(self.show.data.get("songs", []), b, self.clock.bpm * self.clock.speed)
-            mixer = dict(decks=decks, mix=self.mixer.mix, follow=self.mixer.follow, listening=self.mixer.listening)
+            mixer = dict(decks=decks, mix=self.mixer.mix, follow=self.mixer.follow, listening=self.mixer.listening,
+                         source=self.mixer.source, message=self.mixer.message,
+                         native=sys.platform in ("win32", "darwin"))
         return {
             "mixer": mixer, "scrub": self.scrub,
             "beat": b,

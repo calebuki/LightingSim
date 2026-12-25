@@ -23,6 +23,7 @@ from .midi import MidiManager
 from .outputs import OutputManager, list_serial_ports
 from .presets import PALETTES
 from .show import Show
+from .rekordbox import Monitor
 from .songs import clean_song, key, Mixer
 from .updater import Updater
 
@@ -94,11 +95,15 @@ class App:
         self.midi.set_inputs(st.get("midi_inputs", []))
         self.thread = EngineThread(self.engine, self._on_frame_threadsafe)
         self.thread.start()
+        self.monitor = Monitor(self.engine)
+        if sys.platform in ("win32", "darwin"):
+            self.monitor.start()
         self._status_task = asyncio.create_task(self._status_loop())
         if st.get("auto_update_check", True):
             asyncio.create_task(self._check_updates_later())
 
     async def stop(self, app: web.Application):
+        self.monitor.stop_event.set()
         if self.osc:
             self.osc.close()
         self.thread.running = False
@@ -278,7 +283,7 @@ class App:
         elif op == "deck":
             with eng.lock:
                 eng.mixer.control(m, clk.beat())
-                if m.get("playing") or m.get("follow"):
+                if m.get("playing") or m.get("follow") or m.get("source"):
                     eng.preview_scene = eng.scrub = eng.transition = eng.queued = None
         elif op in ("song_save", "song_delete"):
             songs = [s for s in d["songs"] if s["id"] != m["id"]]
@@ -292,7 +297,7 @@ class App:
                 with eng.lock:
                     for i, deck in enumerate(eng.mixer.decks):
                         if deck.song == m["id"]:
-                            eng.mixer.control({"index": i, "song": ""}, clk.beat())
+                            deck.song, deck.playing, deck.beat = "", False, 0
             d["songs"] = songs
             show.mark_dirty()
             await self.broadcast({"type": "songs", "songs": songs, "select": m["id"] if op == "song_save" else None})
